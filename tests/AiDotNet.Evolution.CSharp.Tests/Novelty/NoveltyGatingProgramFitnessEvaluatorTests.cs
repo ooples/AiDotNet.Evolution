@@ -157,37 +157,51 @@ public sealed class NoveltyGatingProgramFitnessEvaluatorTests
             await uncachedPolicy.EvaluateAsync(candidates[index], known);
         }
 
-        var stopwatch = Stopwatch.StartNew();
-        for (int index = 0; index < Decisions; index++)
+        // The fastest of several rounds is the cost with the least interference. One wall-clock round measured
+        // 6.9 ms per decision on a CI runner whose CPU was shared with other jobs; the same code then measured 0.1 ms
+        // on the same machine once the load had passed.
+        const int Rounds = 5;
+        var stopwatch = new Stopwatch();
+        double microsecondsPerDecision = double.MaxValue;
+        for (int round = 0; round < Rounds; round++)
         {
-            ProgramNoveltyDecision decision = await policy.EvaluateAsync(candidates[index], known);
-            Assert.True(decision.IsNovel);
-            Assert.Equal(ProgramNoveltyStage.Structural, decision.DecidedBy);
-            Assert.True(decision.WasFree);
+            stopwatch.Restart();
+            for (int index = 0; index < Decisions; index++)
+            {
+                ProgramNoveltyDecision decision = await policy.EvaluateAsync(candidates[index], known);
+                Assert.True(decision.IsNovel);
+                Assert.Equal(ProgramNoveltyStage.Structural, decision.DecidedBy);
+                Assert.True(decision.WasFree);
+            }
+
+            stopwatch.Stop();
+            microsecondsPerDecision = Math.Min(microsecondsPerDecision, stopwatch.Elapsed.TotalMilliseconds * 1000.0 / Decisions);
         }
 
-        stopwatch.Stop();
-        double microsecondsPerDecision = stopwatch.Elapsed.TotalMilliseconds * 1000.0 / Decisions;
-
-        var uncachedWatch = Stopwatch.StartNew();
-        for (int index = 0; index < Decisions; index++)
+        var uncachedWatch = new Stopwatch();
+        double uncachedMicroseconds = double.MaxValue;
+        for (int round = 0; round < Rounds; round++)
         {
-            Assert.True((await uncachedPolicy.EvaluateAsync(candidates[index], known)).IsNovel);
-        }
+            uncachedWatch.Restart();
+            for (int index = 0; index < Decisions; index++)
+            {
+                Assert.True((await uncachedPolicy.EvaluateAsync(candidates[index], known)).IsNovel);
+            }
 
-        uncachedWatch.Stop();
-        double uncachedMicroseconds = uncachedWatch.Elapsed.TotalMilliseconds * 1000.0 / Decisions;
+            uncachedWatch.Stop();
+            uncachedMicroseconds = Math.Min(uncachedMicroseconds, uncachedWatch.Elapsed.TotalMilliseconds * 1000.0 / Decisions);
+        }
 
         _output.WriteLine(
             "STRUCTURAL_DECISION_COST decisions=" + Decisions +
             " knownPerDecision=" + KnownCount +
-            " totalMs=" + stopwatch.Elapsed.TotalMilliseconds.ToString("F2") +
+            " rounds=" + Rounds +
             " microsecondsPerDecision=" + microsecondsPerDecision.ToString("F1") +
             " microsecondsPerComparison=" + (microsecondsPerDecision / KnownCount).ToString("F3") +
             " uncachedMicrosecondsPerDecision=" + uncachedMicroseconds.ToString("F1") +
             " uncachedMicrosecondsPerComparison=" + (uncachedMicroseconds / KnownCount).ToString("F3"));
 
-        // The whole point: no provider request and no model call was made for any of the 208 decisions.
+        // The whole point: no provider request and no model call was made for any of the decisions.
         Assert.Equal(0L, provider.Calls);
         Assert.Equal(0, judge.Calls);
         Assert.Equal(0L, policy.EmbeddingRequests);
