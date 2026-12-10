@@ -148,78 +148,95 @@ public sealed class PythonProgramCompiler : IProgramCompiler
 
     // Trusted helper: parses and compiles only. Offsets are UTF-16 code units to match .NET strings.
     private const string Helper = """
-import ast, base64, bisect, json, marshal, re, sys, textwrap
-mode = sys.argv[1]
-req = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-# Compile-time exhaustion is a property of untrusted candidate code, not a helper failure.
-EXHAUSTED = (RecursionError, MemoryError)
-def utf16(text):
-    astral = [i for i, ch in enumerate(text) if ord(ch) > 0xFFFF]
-    return lambda index: index + bisect.bisect_left(astral, index)
-def offsets(text):
-    # Only the breaks the tokenizer counts: str.splitlines also splits on \f, \x1c-\x1e, \x85, U+2028 and U+2029.
-    return [0] + [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
-def char_at(text, starts, line, col_bytes):
-    raw = text[starts[line - 1]:starts[line] if line < len(starts) else len(text)].encode("utf-8")
-    return starts[line - 1] + len(raw[:col_bytes].decode("utf-8", "replace"))
-def out(value):
-    sys.stdout.write(json.dumps(value)); sys.stdout.flush()
-if mode == "catalog":
-    targets = []
-    for name in sorted(req["files"]):
-        text = req["files"][name]
+import ast, base64, bisect, json, marshal, re, sys, textwrap, threading
+# Every parse and compile runs on a thread with a fixed stack. CPython 3.14 bounds compile-time recursion by the
+# remaining C stack, so on the main thread the same candidate would build under one ulimit -s and exhaust under another.
+STACK_BYTES = 8 * 1024 * 1024
+def main():
+    mode = sys.argv[1]
+    req = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    # Compile-time exhaustion is a property of untrusted candidate code, not a helper failure.
+    EXHAUSTED = (RecursionError, MemoryError)
+    def utf16(text):
+        astral = [i for i, ch in enumerate(text) if ord(ch) > 0xFFFF]
+        return lambda index: index + bisect.bisect_left(astral, index)
+    def offsets(text):
+        # Only the breaks the tokenizer counts: str.splitlines also splits on \f, \x1c-\x1e, \x85, U+2028 and U+2029.
+        return [0] + [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
+    def char_at(text, starts, line, col_bytes):
+        raw = text[starts[line - 1]:starts[line] if line < len(starts) else len(text)].encode("utf-8")
+        return starts[line - 1] + len(raw[:col_bytes].decode("utf-8", "replace"))
+    def out(value):
+        sys.stdout.write(json.dumps(value)); sys.stdout.flush()
+    if mode == "catalog":
+        targets = []
+        for name in sorted(req["files"]):
+            text = req["files"][name]
+            try:
+                tree = ast.parse(text, filename=name)
+            except SyntaxError as error:
+                out({"error": f"{name}:{error.lineno}:{error.offset}: {error.msg}"}); sys.exit(0)
+            except (ValueError,) + EXHAUSTED as error:
+                out({"error": f"{name}: {type(error).__name__}"}); sys.exit(0)
+            starts, u16 = offsets(text), utf16(text)
+            for function in ast.walk(tree):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(function):
+                    if node is function or not isinstance(node, (ast.stmt, ast.expr)) or getattr(node, "end_lineno", None) is None:
+                        continue
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    s = char_at(text, starts, node.lineno, node.col_offset)
+                    e = char_at(text, starts, node.end_lineno, node.end_col_offset)
+                    if e > s:
+                        targets.append({"file": name, "start": u16(s), "length": u16(e) - u16(s),
+                                        "kind": "statement" if isinstance(node, ast.stmt) else "expression"})
+        seen, unique = set(), []
+        for t in targets:
+            key = (t["file"], t["start"], t["length"], t["kind"])
+            if key not in seen:
+                seen.add(key); unique.append(t)
+        out({"targets": unique})
+    elif mode == "check":
+        rep = req["replacement"]
         try:
-            tree = ast.parse(text, filename=name)
-        except SyntaxError as error:
-            out({"error": f"{name}:{error.lineno}:{error.offset}: {error.msg}"}); sys.exit(0)
-        except (ValueError,) + EXHAUSTED as error:
-            out({"error": f"{name}: {type(error).__name__}"}); sys.exit(0)
-        starts, u16 = offsets(text), utf16(text)
-        for function in ast.walk(tree):
-            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(function):
-                if node is function or not isinstance(node, (ast.stmt, ast.expr)) or getattr(node, "end_lineno", None) is None:
-                    continue
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    continue
-                s = char_at(text, starts, node.lineno, node.col_offset)
-                e = char_at(text, starts, node.end_lineno, node.end_col_offset)
-                if e > s:
-                    targets.append({"file": name, "start": u16(s), "length": u16(e) - u16(s),
-                                    "kind": "statement" if isinstance(node, ast.stmt) else "expression"})
-    seen, unique = set(), []
-    for t in targets:
-        key = (t["file"], t["start"], t["length"], t["kind"])
-        if key not in seen:
-            seen.add(key); unique.append(t)
-    out({"targets": unique})
-elif mode == "check":
-    rep = req["replacement"]
-    try:
-        if req["kind"] == "statement":
-            body = ast.parse(textwrap.dedent(rep)).body
-            ok = len(body) == 1
+            if req["kind"] == "statement":
+                body = ast.parse(textwrap.dedent(rep)).body
+                ok = len(body) == 1
+            else:
+                ast.parse(rep.strip(), mode="eval"); ok = rep.strip() == rep
+        except (SyntaxError, ValueError) + EXHAUSTED:
+            ok = False
+        out({"ok": ok})
+    elif mode == "build":
+        codes, feedback = {}, []
+        for name in sorted(req["files"]):
+            try:
+                codes[name] = base64.b64encode(marshal.dumps(compile(req["files"][name], name, "exec", dont_inherit=True))).decode()
+            except SyntaxError as error:
+                feedback.append(f"{name}:{error.lineno}:{error.offset}: {type(error).__name__}: {error.msg}")
+            except ValueError as error:
+                feedback.append(f"{name}: ValueError: {error}")
+            except EXHAUSTED as error:
+                feedback.append(f"{name}: {type(error).__name__}: the compiler ran out of resources")
+        if feedback:
+            out({"ok": False, "feedback": "; ".join(feedback)})
         else:
-            ast.parse(rep.strip(), mode="eval"); ok = rep.strip() == rep
-    except (SyntaxError, ValueError) + EXHAUSTED:
-        ok = False
-    out({"ok": ok})
-elif mode == "build":
-    codes, feedback = {}, []
-    for name in sorted(req["files"]):
-        try:
-            codes[name] = base64.b64encode(marshal.dumps(compile(req["files"][name], name, "exec", dont_inherit=True))).decode()
-        except SyntaxError as error:
-            feedback.append(f"{name}:{error.lineno}:{error.offset}: {type(error).__name__}: {error.msg}")
-        except ValueError as error:
-            feedback.append(f"{name}: ValueError: {error}")
-        except EXHAUSTED as error:
-            feedback.append(f"{name}: {type(error).__name__}: the compiler ran out of resources")
-    if feedback:
-        out({"ok": False, "feedback": "; ".join(feedback)})
-    else:
-        image = json.dumps(codes, sort_keys=True).encode()
-        out({"ok": True, "image": base64.b64encode(image).decode(), "version": sys.version.split()[0]})
+            image = json.dumps(codes, sort_keys=True).encode()
+            out({"ok": True, "image": base64.b64encode(image).decode(), "version": sys.version.split()[0]})
+failure = []
+def worker():
+    try:
+        main()
+    except SystemExit as stop:
+        if stop.code not in (None, 0): failure.append(stop)
+    except BaseException as error:
+        failure.append(error)
+threading.stack_size(STACK_BYTES)
+thread = threading.Thread(target=worker)
+thread.start(); thread.join()
+if failure:
+    raise failure[0]
 """;
 }
