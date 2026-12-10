@@ -65,7 +65,7 @@ jobs:
             runner: ubuntu-latest
             node: '22'
           - rid: osx-arm64
-            runner: macos-14
+            runner: macos-15
             node: '22'
           # THE DECLARED MINIMUM, TESTED. package.json says node >= 18.17.0, and a
           # matrix that only ever ran 22 would let a syntax or API regression reach
@@ -84,7 +84,7 @@ jobs:
             8.0.x
             10.0.x
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
@@ -96,9 +96,21 @@ jobs:
       # Windows and macOS images but needs the objcopy/ld pieces installed on Ubuntu.
       - name: Install the Linux AOT prerequisites
         if: matrix.rid == 'linux-x64'
+        # A hosted VM has come up with only the Microsoft source answering (no Ubuntu archive in the update), so the
+        # install failed with "Unable to locate package clang". Retry the update until the archive offers clang.
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes clang zlib1g-dev
+          for attempt in 1 2 3 4 5; do
+            # Guarded so a failed update (the step shell runs with -e) is retried, not fatal; the install below still is.
+            if ! sudo apt-get update -o Acquire::Retries=3; then
+              echo "::warning::apt update attempt $attempt failed; retrying."
+            elif apt-cache policy clang | grep -q 'Candidate: [0-9]'; then
+              break
+            else
+              echo "::warning::apt update attempt $attempt did not list clang; retrying."
+            fi
+            sleep $((attempt * 10))
+          done
+          sudo apt-get install --yes -o Acquire::Retries=3 clang zlib1g-dev
 
       - name: Install the binding's dependencies
         working-directory: bindings/typescript

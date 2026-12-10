@@ -50,16 +50,22 @@ jobs:
   modern:
     name: Build, test, coverage, and format
     if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release')) && !startsWith(github.head_ref, 'release-please--') }}"
+    # Hosted on purpose: this job's timing evidence (simulated delays, step timings) needs an otherwise idle
+    # machine, and the self-hosted laptop runner shares its CPU with other CI jobs (1 ms delays read 3.4 ms there).
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # On a self-hosted runner install the SDK into the runner's home, not a system directory.
+      - name: SDK location (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: echo "DOTNET_INSTALL_DIR=$HOME/.dotnet" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-          dotnet-quality: preview
+          dotnet-quality: ${{ runner.environment == 'self-hosted' && 'ga' || 'preview' }}
       - name: Restore
         run: dotnet restore AiDotNet.Evolution.slnx
       - name: Verify formatting
@@ -278,7 +284,9 @@ jobs:
 
   representative-suite:
     name: Representative numeric and AlgoTune suite contracts
-    runs-on: ubuntu-latest
+    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota);
+    # merge-queue runs stay hosted, since a queued pull request may come from a fork.
+    runs-on: ${{ fromJSON((github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
     # Five campaigns run sequentially -- three contract-smoke, then registered selection and final --
     # and run_suite.py bounds each at a 300 s deadline, so the declared child timeouts alone permit
     # 25 minutes before checkout, the AlgoTune checkout, pip install, the dotnet build and the
@@ -288,6 +296,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # On a self-hosted runner install the SDK into the runner's home, not a system directory.
+      - name: SDK location (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: echo "DOTNET_INSTALL_DIR=$HOME/.dotnet" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
@@ -538,16 +550,22 @@ jobs:
     name: Pack and validate NuGet
     needs: [modern, legacy]
     if: "${{ always() && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release')) && needs.modern.result == 'success' && needs.legacy.result == 'success' }}"
-    runs-on: ubuntu-latest
+    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota);
+    # merge-queue runs stay hosted, since a queued pull request may come from a fork.
+    runs-on: ${{ fromJSON((github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # On a self-hosted runner install the SDK into the runner's home, not a system directory.
+      - name: SDK location (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: echo "DOTNET_INSTALL_DIR=$HOME/.dotnet" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-          dotnet-quality: preview
+          dotnet-quality: ${{ runner.environment == 'self-hosted' && 'ga' || 'preview' }}
       - name: Rehearse all release packages without publishing credentials
         shell: pwsh
         run: |
@@ -577,12 +595,18 @@ jobs:
 
   noisy-reuse:
     name: Noisy reuse and equivalent-prior contracts
+    # Hosted on purpose: this job's timing evidence (simulated delays, step timings) needs an otherwise idle
+    # machine, and the self-hosted laptop runner shares its CPU with other CI jobs (1 ms delays read 3.4 ms there).
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # On a self-hosted runner install the SDK into the runner's home, not a system directory.
+      - name: SDK location (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: echo "DOTNET_INSTALL_DIR=$HOME/.dotnet" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'

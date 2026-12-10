@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputPath,
     [string]$RawGzipPath
 )
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $ErrorActionPreference = 'Stop'
 if ((Get-Item -LiteralPath $InputPath).Length -gt 64MB) { throw 'Surrogate evidence exceeds its input bound.' }
 $report = Get-Content -LiteralPath $InputPath -Raw | ConvertFrom-Json
@@ -12,10 +13,10 @@ $revision = $Matches[1]
 $methods = @('Ordinary','UniformPool','SurrogatePool')
 if ($report.Protocol -ne 'synthetic-surrogate-example-v1') { $methods += 'ValidatedPool' }
 $ratios = $report.Protocol -eq 'synthetic-surrogate-example-v3-cost-ratios'
-$baseCap = if ($ratios) { [decimal]$report.BaseCostCap } else { [decimal]$report.CostCap }
-$prices = if ($ratios) { @($report.EvaluationUnitCosts | ForEach-Object { [decimal]$_ }) } else { @([decimal]1) }
+$baseCap = if ($ratios) { (ConvertTo-ExactDecimal $report.BaseCostCap) } else { (ConvertTo-ExactDecimal $report.CostCap) }
+$prices = if ($ratios) { @($report.EvaluationUnitCosts | ForEach-Object { (ConvertTo-ExactDecimal $_) }) } else { @(1d) }
 if ($baseCap -lt 16 -or $baseCap -gt 256 -or $prices.Count -notin @(1,3) -or
-    @($prices | Where-Object { $_ -notin @([decimal]0.1,[decimal]1,[decimal]10) }).Count -ne 0 -or
+    @($prices | Where-Object { $_ -notin @(0.1d,1d,10d) }).Count -ne 0 -or
     @($prices | Sort-Object -Unique).Count -ne $prices.Count -or
     $report.Runs.Count -ne 2 * $methods.Count * $report.Seeds * $prices.Count -or
     ($ratios -and (($report.CostRatios -eq $true -and $prices.Count -ne 3) -or ($report.CostRatios -ne $true -and ($prices.Count -ne 1 -or $prices[0] -ne 1))))) {
@@ -23,7 +24,7 @@ if ($baseCap -lt 16 -or $baseCap -gt 256 -or $prices.Count -notin @(1,3) -or
 }
 foreach ($run in $report.Runs) {
     if ($run.Task -notin @('ShiftedQuadratic4','RippledQuadratic4') -or $run.Seed -lt 0 -or $run.Seed -ge $report.Seeds -or
-        ($ratios -and ([decimal]$run.EvaluationUnitCost -notin $prices -or [decimal]$run.CostCap -ne $baseCap * [decimal]$run.EvaluationUnitCost))) {
+        ($ratios -and ((ConvertTo-ExactDecimal $run.EvaluationUnitCost) -notin $prices -or (ConvertTo-ExactDecimal $run.CostCap) -ne $baseCap * (ConvertTo-ExactDecimal $run.EvaluationUnitCost)))) {
         throw 'Unplanned task, seed or run tariff.'
     }
 }
@@ -38,7 +39,7 @@ $rows = @($report.Runs | ForEach-Object {
     $stages = [ordered]@{}
     foreach ($stage in ($run.Resources.Receipts | Group-Object Stage)) {
         [decimal]$total = 0
-        foreach ($receipt in $stage.Group) { $total += [decimal]$receipt.Charged.Amounts.cost_units }
+        foreach ($receipt in $stage.Group) { $total += (ConvertTo-ExactDecimal $receipt.Charged.Amounts.cost_units) }
         $stages[$stage.Name] = $total
     }
     [ordered]@{

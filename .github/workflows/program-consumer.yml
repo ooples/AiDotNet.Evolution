@@ -10,10 +10,16 @@ permissions:
 
 jobs:
   consumer:
-    runs-on: ubuntu-latest
+    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota);
+    # merge-queue runs stay hosted, since a queued pull request may come from a fork.
+    runs-on: ${{ fromJSON((github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # On a self-hosted runner install the SDK into the runner's home, not a system directory.
+      - name: SDK location (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: echo "DOTNET_INSTALL_DIR=$HOME/.dotnet" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |

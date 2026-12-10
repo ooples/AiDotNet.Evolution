@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repo 'examples/OperatorCreditSearch/OperatorCreditSearch.csproj'
 dotnet build $project -c Release --verbosity quiet
@@ -19,13 +20,13 @@ foreach ($run in $report.Runs) {
     if ([double]$run.FinalLoss -ne [double]$best) { throw 'Winner is not the best actual measurement.' }
     [decimal]$proposal = 0; [decimal]$evaluation = 0; [decimal]$setup = 0
     foreach ($receipt in $run.Resources.Receipts) {
-        if ($receipt.Stage -eq 'Proposal') { $proposal += [decimal]$receipt.Charged.Amounts.cost_units }
-        elseif ($receipt.Stage -eq 'Evaluation') { $evaluation += [decimal]$receipt.Charged.Amounts.cost_units }
-        elseif ($receipt.Stage -eq 'Setup') { $setup += [decimal]$receipt.Charged.Amounts.cost_units }
+        if ($receipt.Stage -eq 'Proposal') { $proposal += (ConvertTo-ExactDecimal $receipt.Charged.Amounts.cost_units) }
+        elseif ($receipt.Stage -eq 'Evaluation') { $evaluation += (ConvertTo-ExactDecimal $receipt.Charged.Amounts.cost_units) }
+        elseif ($receipt.Stage -eq 'Setup') { $setup += (ConvertTo-ExactDecimal $receipt.Charged.Amounts.cost_units) }
         else { throw 'Unexpected hidden work stage.' }
     }
-    if ($proposal -ne ([decimal]$run.SmallProposals / 10 + [decimal]$run.LargeProposals) -or $evaluation -ne $run.EvaluatorCalls -or
-        $setup -ne [decimal]0.08 -or ($proposal + $evaluation + $setup) -ne [decimal]$run.Resources.Spent.cost_units) { throw 'All-stage costs do not reconcile.' }
+    if ($proposal -ne ((ConvertTo-ExactDecimal $run.SmallProposals) / 10 + (ConvertTo-ExactDecimal $run.LargeProposals)) -or $evaluation -ne $run.EvaluatorCalls -or
+        $setup -ne 0.08d -or ($proposal + $evaluation + $setup) -ne (ConvertTo-ExactDecimal $run.Resources.Spent.cost_units)) { throw 'All-stage costs do not reconcile.' }
     foreach ($stat in $run.Statistics) {
         if ($stat.Outcomes -ne $stat.Proposals -or $stat.RewardSum -lt 0 -or $stat.RewardSum -gt $stat.Outcomes) { throw 'Invalid operator attribution or reward.' }
     }
