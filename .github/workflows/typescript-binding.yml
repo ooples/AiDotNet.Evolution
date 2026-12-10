@@ -96,9 +96,16 @@ jobs:
       # Windows and macOS images but needs the objcopy/ld pieces installed on Ubuntu.
       - name: Install the Linux AOT prerequisites
         if: matrix.rid == 'linux-x64'
+        # A hosted VM has come up with only the Microsoft source answering (no Ubuntu archive in the update), so the
+        # install failed with "Unable to locate package clang". Retry the update until the archive offers clang.
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes clang zlib1g-dev
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update -o Acquire::Retries=3
+            if apt-cache policy clang | grep -q 'Candidate: [0-9]'; then break; fi
+            echo "::warning::apt update attempt $attempt did not list clang; retrying."
+            sleep $((attempt * 10))
+          done
+          sudo apt-get install --yes -o Acquire::Retries=3 clang zlib1g-dev
 
       - name: Install the binding's dependencies
         working-directory: bindings/typescript
