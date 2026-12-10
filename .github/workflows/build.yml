@@ -284,8 +284,9 @@ jobs:
 
   representative-suite:
     name: Representative numeric and AlgoTune suite contracts
-    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota).
-    runs-on: ${{ fromJSON(((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
+    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota);
+    # merge-queue runs stay hosted, since a queued pull request may come from a fork.
+    runs-on: ${{ fromJSON((github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
     # Five campaigns run sequentially -- three contract-smoke, then registered selection and final --
     # and run_suite.py bounds each at a 300 s deadline, so the declared child timeouts alone permit
     # 25 minutes before checkout, the AlgoTune checkout, pip install, the dotnet build and the
@@ -549,8 +550,9 @@ jobs:
     name: Pack and validate NuGet
     needs: [modern, legacy]
     if: "${{ always() && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release')) && needs.modern.result == 'success' && needs.legacy.result == 'success' }}"
-    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota).
-    runs-on: ${{ fromJSON(((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
+    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota);
+    # merge-queue runs stay hosted, since a queued pull request may come from a fork.
+    runs-on: ${{ fromJSON((github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

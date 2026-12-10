@@ -100,9 +100,14 @@ jobs:
         # install failed with "Unable to locate package clang". Retry the update until the archive offers clang.
         run: |
           for attempt in 1 2 3 4 5; do
-            sudo apt-get update -o Acquire::Retries=3
-            if apt-cache policy clang | grep -q 'Candidate: [0-9]'; then break; fi
-            echo "::warning::apt update attempt $attempt did not list clang; retrying."
+            # Guarded so a failed update (the step shell runs with -e) is retried, not fatal; the install below still is.
+            if ! sudo apt-get update -o Acquire::Retries=3; then
+              echo "::warning::apt update attempt $attempt failed; retrying."
+            elif apt-cache policy clang | grep -q 'Candidate: [0-9]'; then
+              break
+            else
+              echo "::warning::apt update attempt $attempt did not list clang; retrying."
+            fi
             sleep $((attempt * 10))
           done
           sudo apt-get install --yes -o Acquire::Retries=3 clang zlib1g-dev
