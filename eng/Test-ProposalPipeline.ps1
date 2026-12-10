@@ -1,4 +1,5 @@
 param([string] $Python = 'python')
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repo 'examples/ProposalPipeline/ProposalPipeline.csproj'
@@ -26,8 +27,8 @@ foreach ($row in $report.Runs) {
         $live.PhysicalEvaluationCalls -gt 32 -or $live.Counters.EvaluationAttempts -ne $live.PhysicalEvaluationCalls -or
         $live.ObservedGenerations.Count -ne 24 -or $live.BestQuality -le 0 -or $live.BestQuality -gt 1) { throw 'Logical replay, response identity or physical work differs.' }
     foreach ($execution in @($live, $replay)) {
-        $expected = [decimal]0.08 + [decimal]0.25 * $execution.ProposalResponses.Count + $execution.EvaluationResponses.Count
-        if ([decimal]$execution.Resources.Spent.cost_units -ne $expected -or $expected -gt 40 -or
+        $expected = 0.08d + 0.25d * $execution.ProposalResponses.Count + $execution.EvaluationResponses.Count
+        if ((ConvertTo-ExactDecimal $execution.Resources.Spent.cost_units) -ne $expected -or $expected -gt 40 -or
             $execution.Resources.Reserved.cost_units -ne 0 -or $execution.Resources.Unknown -ne 0 -or
             $execution.Resources.MaximumViolated -or $execution.Resources.Admitted -ne $execution.Resources.Settled -or
             $execution.Resources.DroppedReceipts -ne 0) { throw 'Declared work receipts do not reconcile.' }

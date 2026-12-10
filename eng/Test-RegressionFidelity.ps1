@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repo 'examples/MultiFidelitySearch/MultiFidelitySearch.csproj'
 dotnet build $project -c Release --verbosity quiet
@@ -27,7 +28,7 @@ foreach ($run in $report.Runs) {
     if ($run.Status -ne 'completed' -or $run.EvaluatorCalls -ne $calls -or $run.ExecutedEpochs -ne $epochs -or
         $run.ConfirmationCalls -ne $confirmed -or $run.ResumedCalls -ne $resumed -or
         $run.TrainingRowVisits -ne $epochs * 128 -or $run.ValidationRowVisits -ne $calls * 64 -or
-        [decimal]$run.Report.Resources.Spent.cost_units -ne [decimal]$epochs + [decimal]0.25 * $calls + [decimal]0.08 -or
+        (ConvertTo-ExactDecimal $run.Report.Resources.Spent.cost_units) -ne (ConvertTo-ExactDecimal $epochs) + 0.25d * $calls + 0.08d -or
         $run.Report.Resources.Unknown -ne 0 -or $run.Report.Resources.Admitted -ne $run.Report.Resources.Settled) { throw 'Training/validation work accounting differs.' }
     if (@($run.Measurements.SampleIdentity | Sort-Object -Unique).Count -ne $calls) { throw 'Fidelity/replicate identity collision.' }
     $searchData = @($run.Measurements | Where-Object Purpose -eq Search | ForEach-Object DataIdentity | Sort-Object -Unique)

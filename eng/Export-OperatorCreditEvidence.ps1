@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory = $true)][string]$SourceRevision,
     [Parameter(Mandatory = $true)][string]$OutputFile
 )
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $ErrorActionPreference = 'Stop'
 if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw 'Require an exact source revision.' }
 $inputHash = (Get-FileHash -LiteralPath $InputFile -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -17,7 +18,7 @@ $runs = @($source.Runs | ForEach-Object {
     $run = $_
     if ($run.Status -ne 'completed' -or $run.Resources.Unknown -ne 0 -or $run.Resources.MaximumViolated -or
         $run.Resources.Spent.cost_units -gt $source.CostCap -or $run.Measurements.Count -ne $run.EvaluatorCalls) { throw 'Invalid run evidence.' }
-    $totalCost += [decimal]$run.Resources.Spent.cost_units; $calls += $run.EvaluatorCalls
+    $totalCost += (ConvertTo-ExactDecimal $run.Resources.Spent.cost_units); $calls += $run.EvaluatorCalls
     [ordered]@{ Task=$run.Task; Method=$run.Method; Seed=$run.Seed; Status=$run.Status; StopReason=$run.StopReason;
         InitialPopulationHash=$run.InitialPopulationHash; EvaluatorCalls=$run.EvaluatorCalls; SmallProposals=$run.SmallProposals;
         LargeProposals=$run.LargeProposals; FinalLoss=$run.FinalLoss; Statistics=$run.Statistics; Spent=$run.Resources.Spent;

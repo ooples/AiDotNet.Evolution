@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repo 'examples/MultiFidelitySearch/MultiFidelitySearch.csproj'
 dotnet build $project -c Release --verbosity quiet
@@ -15,7 +16,7 @@ foreach ($pair in ($report.Runs | Group-Object Task,Seed)) {
 foreach ($run in $report.Runs) {
     if ($run.Status -ne 'completed' -or $run.EvaluatorCalls -ne 32 -or $run.ResumedCalls -ne 12 -or
         $run.ConfirmationCalls -ne 4 -or $run.ExecutedSteps -ne 92 -or $run.Report.ChargedCostUnits -ne 92 -or
-        [decimal]$run.Report.Resources.Spent.cost_units -ne 92.08d) { throw 'Measurement and actual incremental-step accounting differ.' }
+        (ConvertTo-ExactDecimal $run.Report.Resources.Spent.cost_units) -ne 92.08d) { throw 'Measurement and actual incremental-step accounting differ.' }
     $samples = @($run.Report.Batches | ForEach-Object { $_.Measurements.Samples })
     if (@($samples.Context.SampleIdentity | Sort-Object -Unique).Count -ne 32) { throw 'Fidelity/replicate/confirmation identities collided.' }
     $confirmed = @($run.Report.Batches | Where-Object Purpose -eq Confirmation)

@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ExactDecimal.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repo 'examples/SurrogateSearch/SurrogateSearch.csproj'
 dotnet build $project -c Release --verbosity quiet
@@ -17,14 +18,14 @@ foreach ($pair in ($report.Runs | Group-Object Task,Seed,EvaluationUnitCost)) {
     if ($pair.Count -ne 4 -or @($pair.Group.InitialPopulationHash | Sort-Object -Unique).Count -ne 1) { throw 'Starting populations differ.' }
 }
 foreach ($run in $report.Runs) {
-    if ([decimal]$run.CostCap -ne [decimal]$report.BaseCostCap * [decimal]$run.EvaluationUnitCost -or
+    if ((ConvertTo-ExactDecimal $run.CostCap) -ne (ConvertTo-ExactDecimal $report.BaseCostCap) * (ConvertTo-ExactDecimal $run.EvaluationUnitCost) -or
         $run.Status -ne 'completed' -or $run.Resources.Spent.cost_units -gt $run.CostCap -or $run.Resources.Unknown -ne 0 -or
         $run.Resources.Reserved.cost_units -ne 0 -or $run.Resources.Admitted -ne $run.Resources.Settled -or $run.Resources.DroppedReceipts -ne 0 -or
         $run.Resources.MaximumViolated -or $run.Measured.Count -ne $run.EvaluatorCalls -or $run.EvaluatorCalls -lt 8) { throw 'Invalid run accounting.' }
     $best = ($run.Measured | Measure-Object Loss -Minimum).Minimum
     [decimal]$evaluationCharge = 0
-    foreach ($receipt in ($run.Resources.Receipts | Where-Object Stage -eq Evaluation)) { $evaluationCharge += [decimal]$receipt.Charged.Amounts.cost_units }
-    if ($evaluationCharge -ne [decimal]$run.EvaluatorCalls * [decimal]$run.EvaluationUnitCost) { throw 'Evaluation tariff was not charged exactly.' }
+    foreach ($receipt in ($run.Resources.Receipts | Where-Object Stage -eq Evaluation)) { $evaluationCharge += (ConvertTo-ExactDecimal $receipt.Charged.Amounts.cost_units) }
+    if ($evaluationCharge -ne (ConvertTo-ExactDecimal $run.EvaluatorCalls) * (ConvertTo-ExactDecimal $run.EvaluationUnitCost)) { throw 'Evaluation tariff was not charged exactly.' }
     # Windows PowerShell parses these JSON numbers as Decimal; Measure-Object returns Double.
     # Compare in the evaluator's Double representation, without introducing a tolerance.
     if ([double]$run.FinalLoss -ne [double]$best) { throw 'The archive winner is not the best true measurement.' }
@@ -35,8 +36,8 @@ foreach ($run in $report.Runs) {
             if ($null -eq $decision.ValidationReport) { throw 'Numeric reliability evidence is missing.' }
             if ($decision.Reason -eq 'Acquisition' -and $decision.ValidationReport.Reason -ne 'accepted') { throw 'Unreliable model acquired a candidate.' }
             $receipt = @($run.Resources.Receipts | Where-Object OperationId -eq ("surrogate/" + $decision.OperationIdentity + "/training"))
-            $expected = [decimal]0.02 + [decimal]0.000001 * [decimal]$decision.ValidationReport.Metrics.coordinate_work
-            if ($receipt.Count -ne 1 -or [decimal]$receipt[0].Charged.Amounts.cost_units -ne $expected) { throw 'Numeric fitting work was not charged exactly.' }
+            $expected = 0.02d + 0.000001d * (ConvertTo-ExactDecimal $decision.ValidationReport.Metrics.coordinate_work)
+            if ($receipt.Count -ne 1 -or (ConvertTo-ExactDecimal $receipt[0].Charged.Amounts.cost_units) -ne $expected) { throw 'Numeric fitting work was not charged exactly.' }
         }
     }
     $proposalCost = ($run.Resources.Receipts | Where-Object Stage -eq Proposal | ForEach-Object { $_.Charged.Amounts.cost_units } | Measure-Object -Sum).Sum
