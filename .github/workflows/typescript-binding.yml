@@ -65,7 +65,7 @@ jobs:
             runner: ubuntu-latest
             node: '22'
           - rid: osx-arm64
-            runner: macos-14
+            runner: macos-15
             node: '22'
           # THE DECLARED MINIMUM, TESTED. package.json says node >= 18.17.0, and a
           # matrix that only ever ran 22 would let a syntax or API regression reach
