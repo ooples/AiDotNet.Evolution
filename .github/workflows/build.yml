@@ -50,8 +50,9 @@ jobs:
   modern:
     name: Build, test, coverage, and format
     if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release')) && !startsWith(github.head_ref, 'release-please--') }}"
-    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota).
-    runs-on: ${{ fromJSON(((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
+    # Hosted on purpose: this job's timing evidence (simulated delays, step timings) needs an otherwise idle
+    # machine, and the self-hosted laptop runner shares its CPU with other CI jobs (1 ms delays read 3.4 ms there).
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -592,8 +593,9 @@ jobs:
 
   noisy-reuse:
     name: Noisy reuse and equivalent-prior contracts
-    # Same-repository runs go to the self-hosted WSL runner while EVOLUTION_SELF_HOSTED is true (hosted-runner quota).
-    runs-on: ${{ fromJSON(((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.EVOLUTION_SELF_HOSTED == 'true') && '["self-hosted","Linux","evolution-ci"]' || '"ubuntu-latest"') }}
+    # Hosted on purpose: this job's timing evidence (simulated delays, step timings) needs an otherwise idle
+    # machine, and the self-hosted laptop runner shares its CPU with other CI jobs (1 ms delays read 3.4 ms there).
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
