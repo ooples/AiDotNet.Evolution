@@ -30,9 +30,13 @@ try {
         Where-Object { $_.Name -notlike '*failed*' } | Sort-Object Name)
     if ($summaries.Count -ne 1) { throw "Expected exactly one passing evidence summary in $EvidenceDirectory; found $($summaries.Count)." }
 
-    $arguments = @('run', '--project', 'benchmarks/AiDotNet.Evolution.Performance', '-c', 'Release')
-    if ($NoBuild) { $arguments += '--no-build' }
-    $arguments += @('--', '--evidence-tables', $summaries[0].FullName)
+    # Build first, separately: `dotnet run` writes MSBuild warnings to stdout, which would otherwise be read as table lines.
+    if (-not $NoBuild) {
+        dotnet build benchmarks/AiDotNet.Evolution.Performance -c Release --verbosity quiet | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Building the evidence-table renderer failed with exit code $LASTEXITCODE." }
+    }
+    $arguments = @('run', '--project', 'benchmarks/AiDotNet.Evolution.Performance', '-c', 'Release', '--no-build',
+        '--', '--evidence-tables', $summaries[0].FullName)
     $rendered = (& dotnet @arguments) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "Rendering the evidence tables failed with exit code $LASTEXITCODE." }
 
