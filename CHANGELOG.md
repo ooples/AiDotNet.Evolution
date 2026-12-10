@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/ooples/AiDotNet.Evolution/compare/v0.9.0...v0.9.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* nuget advisories, aot compiler pin, ci routing and flaky fixes ([#395](https://github.com/ooples/AiDotNet.Evolution/issues/395)) ([5f8a474](https://github.com/ooples/AiDotNet.Evolution/commit/5f8a47435070d167f07eaa3a25c9cb2e032fba92))
+
 ## [0.9.0](https://github.com/ooples/AiDotNet.Evolution/compare/v0.8.0...v0.9.0) (2026-11-08)
 
 
