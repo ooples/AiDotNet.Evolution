@@ -24,7 +24,7 @@
     <PackageReference Include="inteltbb.redist.win" Version="2023.0.0.716" Condition="$([MSBuild]::IsOSPlatform('Windows'))"/>
     <!-- AiDotNet brings Microsoft.Extensions.AI.Abstractions, which asks for System.Text.Json 10.0.13 on net8.0;
          GHSA-jhxf-6qff-p2jg affects 10.0.0-10.0.15, so the patched release is referenced directly. -->
-    <PackageReference Include="System.Text.Json" Version="10.0.16" Condition="'$(TargetFramework)' == 'net8.0'"/>
+    <PackageReference Include="System.Text.Json" Version="11.0.1" Condition="'$(TargetFramework)' == 'net8.0'"/>
     <InternalsVisibleTo Include="AiDotNetTests"/>
     <None Include="../AiDotNet.Evolution.Programs/AIDOTNET-LICENSE.txt" Pack="true" PackagePath="AIDOTNET-LICENSE.txt"/>
   </ItemGroup>
