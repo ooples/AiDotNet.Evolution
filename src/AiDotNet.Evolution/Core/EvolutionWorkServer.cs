@@ -74,8 +74,12 @@ public sealed class EvolutionWorkServerOptions
     /// monitoring can never take the server down.</remarks>
     public Action<EvolutionWorkServerEvent>? OnEvent { get; set; }
 
+    /// <summary>The clock the handshake and idle timeouts run on; the system clock unless a test supplies one.</summary>
+    internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
     internal void Validate()
     {
+        if (TimeProvider is null) throw new ArgumentNullException(nameof(TimeProvider));
         if (!IPAddress.TryParse(BindAddress ?? string.Empty, out _))
             throw new ArgumentException("BindAddress must be an IP address.", nameof(BindAddress));
         if (Port is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(Port));
@@ -223,9 +227,9 @@ public sealed class EvolutionWorkServer : IDisposable
             // One reader per connection: it buffers past the end of a frame, so a second reader would lose bytes.
             // The token frame is tiny; an unauthenticated peer must not be able to make the server buffer 16 MB.
             var reader = new BoundedLineReader(ssl, MaximumAuthenticationFrameBytes);
-            using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token))
+            using (var handshakeTimer = EvolutionClock.CreateCancellationTokenSource(_options.TimeProvider, _options.HandshakeTimeout))
+            using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, handshakeTimer.Token))
             {
-                handshake.CancelAfter(_options.HandshakeTimeout);
                 using CancellationTokenRegistration abort = handshake.Token.Register(client.Dispose);
                 if (!await AuthenticateAsync(ssl, reader, peer).ConfigureAwait(false)) return;
             }
@@ -235,9 +239,9 @@ public sealed class EvolutionWorkServer : IDisposable
             while (!_stopping.IsCancellationRequested)
             {
                 string? line;
-                using (var idle = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token))
+                using (var idleTimer = EvolutionClock.CreateCancellationTokenSource(_options.TimeProvider, _options.IdleTimeout))
+                using (var idle = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, idleTimer.Token))
                 {
-                    idle.CancelAfter(_options.IdleTimeout);
                     using CancellationTokenRegistration abort = idle.Token.Register(client.Dispose);
                     line = await reader.ReadLineAsync().ConfigureAwait(false);
                 }
@@ -247,9 +251,9 @@ public sealed class EvolutionWorkServer : IDisposable
                 byte[] bytes = Encoding.UTF8.GetBytes(reply + "\n");
                 // A peer that stops reading would otherwise block this write once the send buffer fills and hold the
                 // connection slot until Dispose; the idle timeout bounds writes the same way it bounds reads.
-                using (var writing = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token))
+                using (var writingTimer = EvolutionClock.CreateCancellationTokenSource(_options.TimeProvider, _options.IdleTimeout))
+                using (var writing = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, writingTimer.Token))
                 {
-                    writing.CancelAfter(_options.IdleTimeout);
                     using CancellationTokenRegistration abort = writing.Token.Register(client.Dispose);
                     await ssl.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
                     await ssl.FlushAsync().ConfigureAwait(false);

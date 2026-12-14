@@ -147,6 +147,8 @@ internal sealed class WindowsJobObject : IDisposable
     public ProgramExecuteErrorCode? ReadViolationAfterExit(TimeSpan bound)
     {
         if (_disposed || _port == IntPtr.Zero) return _violation;
+        // A job no process joined never reports no-active-process, so waiting for it would always run out the bound.
+        if (!_hasMembers) return _violation;
         if (!_noActiveProcess) TryTerminate();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -169,6 +171,7 @@ internal sealed class WindowsJobObject : IDisposable
     }
 
     private bool _noActiveProcess;
+    private bool _hasMembers;
 
     private void Record(uint message)
     {
@@ -225,7 +228,9 @@ internal sealed class WindowsJobObject : IDisposable
 
         try
         {
-            return AssignProcessToJobObject(_handle, processHandle);
+            bool joined = AssignProcessToJobObject(_handle, processHandle);
+            _hasMembers |= joined;
+            return joined;
         }
         catch (EntryPointNotFoundException)
         {

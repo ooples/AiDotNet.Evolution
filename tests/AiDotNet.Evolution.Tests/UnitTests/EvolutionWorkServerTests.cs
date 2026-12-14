@@ -222,31 +222,42 @@ public sealed class EvolutionWorkServerTests : IDisposable
     {
         var events = new List<EvolutionWorkServerEvent>();
         var idle = TimeSpan.FromMilliseconds(300);
+        // The idle timer runs on a fake clock. On the real one a 300 ms timeout could fire between connecting and the
+        // first request on a loaded runner, so the request that proves the connection works was refused instead.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         using EvolutionWorkServer server = Serve(new EvolutionWorkServerOptions
         {
             IdleTimeout = idle,
+            TimeProvider = clock,
             OnEvent = e => { lock (events) events.Add(e); }
         });
         using EvolutionWorkRemoteClient worker = await ConnectTo(server);
         JsonObject first = Assert.IsType<JsonObject>(JsonNode.Parse(await worker.SendAsync(Request("status").ToJsonString())));
         Assert.True(first["ok"]?.GetValue<bool>());
-        var quiet = System.Diagnostics.Stopwatch.StartNew();
 
-        // Stay quiet and watch the server, rather than probing the connection. Every probe is traffic: polling with a
-        // request every 500 ms against a 300 ms timeout left 200 ms of slack, so on a loaded runner a late idle timer
-        // let the next probe arrive first, reset the timer, and keep the connection alive for the whole test. A sweep
-        // that is merely late now passes; one that never fires still fails, at 30 s, and one that ignores IdleTimeout
-        // and closes on some other, longer timer fails the bound of twenty idle timeouts below.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        // Stay quiet and move only the fake clock, in quarter-timeout steps, up to twenty idle timeouts: the server re-arms
+        // its idle timer after answering, possibly after a step, so a step can land before the timer exists but never
+        // resets it. Then wait, in real time, without moving the clock. Every server timer runs on this clock, so a close
+        // seen at any point was caused within those twenty timeouts; a sweep that never fires fails at 30 s.
+        TimeSpan advanced = TimeSpan.Zero;
+        TimeSpan step = TimeSpan.FromTicks(idle.Ticks / 4), cap = TimeSpan.FromTicks(idle.Ticks * 20);
         bool closed = false;
+        while (!closed && advanced < cap)
+        {
+            clock.Advance(step);
+            advanced += step;
+            await Task.Delay(25);
+            lock (events) closed = events.Any(e => e.Kind == EvolutionWorkServerEventKind.Closed);
+        }
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
         while (!closed && DateTime.UtcNow < deadline)
         {
             await Task.Delay(25);
             lock (events) closed = events.Any(e => e.Kind == EvolutionWorkServerEventKind.Closed);
         }
 
-        Assert.True(closed, "the server never closed the quiet connection");
-        Assert.True(quiet.Elapsed < TimeSpan.FromTicks(idle.Ticks * 20), "the quiet connection closed after " + quiet.Elapsed + ", not near the " + idle + " idle timeout");
+        Assert.True(closed, "the server never closed the quiet connection within twenty idle timeouts of clock time");
+        Assert.True(advanced >= idle, "the quiet connection closed after " + advanced + " of clock time, before the " + idle + " idle timeout");
         await Assert.ThrowsAnyAsync<Exception>(() => worker.SendAsync(Request("status").ToJsonString()));
     }
 

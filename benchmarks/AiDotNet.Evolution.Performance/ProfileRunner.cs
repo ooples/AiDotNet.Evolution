@@ -26,9 +26,6 @@ public static class ProfileRunner
         return MeasureCoreAsync(scenario, ProfileWindowsAffinity.CurrentThreadGroup());
     }
 
-    /// <summary>How long before a simulated delay's deadline the timer hands over to a spin on the evaluating thread.</summary>
-    private const double DelayWakeGuardMilliseconds = 2.0;
-
     private static async Task<ProfileMeasurement> MeasureCoreAsync(ProfileCase scenario, ushort processorGroup)
     {
         // Windows rounds Task.Delay to the current timer tick (15.6 ms by default), which would silently turn the
@@ -234,36 +231,9 @@ public static class ProfileRunner
                 double observed = 0;
                 if (delay > 0)
                 {
-                    long delayStarted = Stopwatch.GetTimestamp();
-                    // The declared schedule has to be observed and not merely requested, so the wait is held to the
-                    // clock. Task.Delay measures its due time against the runtime's integer-millisecond tick and then
-                    // waits for a thread-pool thread to run its continuation; under load (the whole test solution at
-                    // once) that put the 1 ms median at 4 ms, and a normal-priority spin was preempted to 10 ms. So
-                    // this thread raises its priority for the wait, sleeps on the timer until DelayWakeGuardMilliseconds
-                    // before the deadline, and spins out the rest: a late wake shortens the spin instead of the delay
-                    // overrunning, and a ready thread above normal priority is not left queued behind the load.
-                    Thread waiting = Thread.CurrentThread;
-                    ThreadPriority priority = waiting.Priority;
-                    waiting.Priority = ThreadPriority.Highest;
-                    try
-                    {
-                        for (double remaining = delay - DelayWakeGuardMilliseconds; remaining >= 1;
-                             remaining = delay - DelayWakeGuardMilliseconds - Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            Thread.Sleep((int)remaining);
-                        }
-                        while (Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds < delay)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            Thread.SpinWait(32);
-                        }
-                    }
-                    finally
-                    {
-                        waiting.Priority = priority;
-                    }
-                    observed = Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds;
+                    // Awaited, so evaluations overlap up to the declared worker count; the clock holds the delay
+                    // to the stopwatch and reports how long it actually took.
+                    observed = await ObservedDelayClock.WaitAsync(delay, token).ConfigureAwait(false);
                 }
                 probe.RecordDelay(bucket, observed);
             }
@@ -348,5 +318,82 @@ public static class ProfileRunner
             probe.CheckpointSaves++; probe.CheckpointBytes += Encoding.UTF8.GetByteCount(checkpoint.Payload);
         }
         public Task<EvolutionCheckpoint?> LoadLatestAsync(string runId, CancellationToken cancellationToken = default) => _inner.LoadLatestAsync(runId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Ends simulated evaluation delays on the stopwatch, not on the runtime timer, so the declared schedule is observed
+    /// and not merely requested.
+    /// </summary>
+    /// <remarks>
+    /// Task.Delay measures its due time against the runtime's integer-millisecond tick and then waits for a thread-pool
+    /// thread to run its continuation. Under load (the whole test solution at once) that put the 1 ms median at 4 ms, and a
+    /// normal-priority spin on the evaluating thread was preempted to 10 ms. Blocking the evaluating thread instead fixed the
+    /// timing but serialized evaluations the engine dispatches inline. So one dedicated thread above normal priority owns
+    /// every pending delay: it sleeps until <see cref="WakeGuardMilliseconds"/> before the nearest deadline, spins out the
+    /// rest, and completes each delay with the time it measured. A late wake shortens the spin rather than lengthening the
+    /// delay, and evaluations still overlap because each one only awaits its own delay.
+    /// </remarks>
+    internal static class ObservedDelayClock
+    {
+        /// <summary>How long before the nearest deadline the clock stops sleeping and starts spinning.</summary>
+        internal const double WakeGuardMilliseconds = 2.0;
+
+        private static readonly object Gate = new();
+        private static readonly List<PendingDelay> Pending = new();
+        private static readonly AutoResetEvent Arrived = new(false);
+        private static Thread? _clock;
+
+        /// <summary>Waits <paramref name="milliseconds"/> measured on the stopwatch.</summary>
+        /// <returns>The milliseconds that actually passed between the request and the clock ending the delay.</returns>
+        public static Task<double> WaitAsync(int milliseconds, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(milliseconds);
+            token.ThrowIfCancellationRequested();
+            var delay = new PendingDelay(Stopwatch.GetTimestamp(), milliseconds,
+                new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously));
+            lock (Gate)
+            {
+                Pending.Add(delay);
+                if (_clock is null)
+                {
+                    _clock = new Thread(Run) { IsBackground = true, Name = "Profile delay clock", Priority = ThreadPriority.Highest };
+                    _clock.Start();
+                }
+            }
+            Arrived.Set();
+            if (!token.CanBeCanceled) return delay.Completion.Task;
+            CancellationTokenRegistration registration = token.Register(() => delay.Completion.TrySetCanceled(token));
+            _ = delay.Completion.Task.ContinueWith(_ => registration.Dispose(), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return delay.Completion.Task;
+        }
+
+        private static void Run()
+        {
+            while (true)
+            {
+                double nearest = double.PositiveInfinity;
+                lock (Gate)
+                {
+                    for (int index = Pending.Count - 1; index >= 0; index--)
+                    {
+                        PendingDelay delay = Pending[index];
+                        double elapsed = Stopwatch.GetElapsedTime(delay.Started).TotalMilliseconds;
+                        if (delay.Completion.Task.IsCompleted || elapsed >= delay.Milliseconds)
+                        {
+                            delay.Completion.TrySetResult(elapsed);
+                            Pending.RemoveAt(index);
+                        }
+                        else nearest = Math.Min(nearest, delay.Milliseconds - elapsed);
+                    }
+                }
+
+                if (double.IsPositiveInfinity(nearest)) Arrived.WaitOne();
+                else if (nearest - WakeGuardMilliseconds >= 1) Arrived.WaitOne((int)(nearest - WakeGuardMilliseconds));
+                else Thread.SpinWait(32);
+            }
+        }
+
+        private sealed record PendingDelay(long Started, int Milliseconds, TaskCompletionSource<double> Completion);
     }
 }

@@ -32,8 +32,10 @@ internal sealed class HostSession : IDisposable
     internal bool IsComplete => _session.IsComplete;
 
     /// <summary>Builds a run from a client's config, validating everything it declared.</summary>
+    /// <param name="config">The client's run configuration.</param>
+    /// <param name="timeProvider">The clock evaluation timeouts run on; the system clock unless a test supplies one.</param>
     /// <exception cref="ArgumentException">The configuration cannot produce a run.</exception>
-    internal static HostSession Open(RunConfig config)
+    internal static HostSession Open(RunConfig config, TimeProvider? timeProvider = null)
     {
         if (config.Parameters.Count == 0)
             throw new ArgumentException("config.parameters must declare at least one parameter.");
@@ -117,6 +119,7 @@ internal sealed class HostSession : IDisposable
             CheckpointInterval = 0,
             EvaluationTimeout = config.EvaluationTimeoutMs is int timeout ? TimeSpan.FromMilliseconds(timeout) : null,
             MaxRetries = config.MaxRetries,
+            TimeProvider = timeProvider ?? TimeProvider.System,
         };
 
         List<ParameterGenome> seeds = BuildSeeds(config, space);
