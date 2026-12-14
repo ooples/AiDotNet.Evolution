@@ -27,6 +27,11 @@ public sealed class EvolutionWorkServerTests : IDisposable
         _server = new EvolutionWorkServer(_coordinator, _certificate, Token, new EvolutionWorkServerOptions
         {
             BindAddress = "127.0.0.1",
+            // These tests assert what the server does with a token, not how fast TLS completes. On .NET Framework the first
+            // handshake opens the PFX key's persisted CAPI container, which took 0.6 s inside the assembly and past the
+            // 10 s default with the whole solution running, so the timeout fired and the refusal was never recorded.
+            // HandshakeTimeout_closes_a_connection_that_never_starts_tls covers the timeout on a server of its own.
+            HandshakeTimeout = TimeSpan.FromMinutes(2),
             OnEvent = e => { lock (_events) _events.Add(e); }
         });
         _server.Start();
@@ -217,22 +222,31 @@ public sealed class EvolutionWorkServerTests : IDisposable
     {
         var events = new List<EvolutionWorkServerEvent>();
         var idle = TimeSpan.FromMilliseconds(300);
+        // The idle timer runs on a fake clock. On the real one a 300 ms timeout could fire between connecting and the
+        // first request on a loaded runner, so the request that proves the connection works was refused instead.
+        var clock = new TimerCountingClock(idle);
         using EvolutionWorkServer server = Serve(new EvolutionWorkServerOptions
         {
             IdleTimeout = idle,
+            TimeProvider = clock,
             OnEvent = e => { lock (events) events.Add(e); }
         });
         using EvolutionWorkRemoteClient worker = await ConnectTo(server);
         JsonObject first = Assert.IsType<JsonObject>(JsonNode.Parse(await worker.SendAsync(Request("status").ToJsonString())));
         Assert.True(first["ok"]?.GetValue<bool>());
-        var quiet = System.Diagnostics.Stopwatch.StartNew();
 
-        // Stay quiet and watch the server, rather than probing the connection. Every probe is traffic: polling with a
-        // request every 500 ms against a 300 ms timeout left 200 ms of slack, so on a loaded runner a late idle timer
-        // let the next probe arrive first, reset the timer, and keep the connection alive for the whole test. A sweep
-        // that is merely late now passes; one that never fires still fails, at 30 s, and one that ignores IdleTimeout
-        // and closes on some other, longer timer fails the bound of twenty idle timeouts below.
+        // On this one connection the server arms timers of the idle duration in a fixed order: the first read's, the
+        // reply's write, then the next read's, which it arms after sending the reply, at a moment the reply does not tell
+        // us. Wait, in real time, until that third timer exists, so the advance below cannot land before it. Then stay
+        // quiet and move the clock by exactly one idle timeout. Every server timer runs on this clock, so the close can
+        // only come from the idle timer; one that never fires fails at 30 s.
+        const int NextReadTimer = 3;
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (clock.TimersArmed < NextReadTimer && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.Equal(NextReadTimer, clock.TimersArmed);
+        lock (events) Assert.DoesNotContain(events, e => e.Kind == EvolutionWorkServerEventKind.Closed);
+
+        clock.Advance(idle);
         bool closed = false;
         while (!closed && DateTime.UtcNow < deadline)
         {
@@ -240,9 +254,22 @@ public sealed class EvolutionWorkServerTests : IDisposable
             lock (events) closed = events.Any(e => e.Kind == EvolutionWorkServerEventKind.Closed);
         }
 
-        Assert.True(closed, "the server never closed the quiet connection");
-        Assert.True(quiet.Elapsed < TimeSpan.FromTicks(idle.Ticks * 20), "the quiet connection closed after " + quiet.Elapsed + ", not near the " + idle + " idle timeout");
+        Assert.True(closed, "the server did not close the quiet connection one idle timeout after its last read began");
         await Assert.ThrowsAnyAsync<Exception>(() => worker.SendAsync(Request("status").ToJsonString()));
+    }
+
+    // A fake clock that counts the timers armed for one duration, so a test can wait for the server to arm one.
+    private sealed class TimerCountingClock(TimeSpan watched) : Microsoft.Extensions.Time.Testing.FakeTimeProvider
+    {
+        private int _armed;
+        public int TimersArmed => Volatile.Read(ref _armed);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ITimer timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == watched) Interlocked.Increment(ref _armed);
+            return timer;
+        }
     }
 
     private Task<EvolutionWorkRemoteClient> Connect() =>

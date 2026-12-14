@@ -47,10 +47,16 @@ public sealed class HostWorkIdentityTests
     public async Task HostRetryRequiresReplacementTicket()
     {
         var config = Config(); config.MaxEvaluations = 2; config.MaxRetries = 1; config.EvaluationTimeoutMs = 1000;
-        using var session = HostSession.Open(config);
+        // The timeouts run on a fake clock: on the real one the retry's own 1 s timeout could also expire before it was
+        // told under load, and the test then saw its valid score refused. The first attempt's timeout is armed before
+        // its candidate is handed out, so one advance expires it and nothing ever expires the retry.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var session = HostSession.Open(config, clock);
         using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         Candidate first = Assert.Single(await session.AskAsync(1, guard.Token));
-        Candidate retry = Assert.Single(await session.AskAsync(1, guard.Token));
+        Task<List<Candidate>> asking = session.AskAsync(1, guard.Token);
+        clock.Advance(TimeSpan.FromMilliseconds(config.EvaluationTimeoutMs.Value));
+        Candidate retry = Assert.Single(await asking);
         Assert.Equal(first.EvaluationId, retry.EvaluationId); Assert.Equal(2, retry.WorkIdentity!.Attempt);
         Assert.Equal(0, session.Tell(new[] { Score(first), Score(retry, false) }));
         Assert.Equal(1, session.Tell(new[] { Score(retry) }));

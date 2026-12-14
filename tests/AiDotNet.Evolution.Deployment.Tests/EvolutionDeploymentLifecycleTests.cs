@@ -198,10 +198,11 @@ public sealed partial class EvolutionDeploymentLifecycleTests : IDisposable
         var lifecycle = Lifecycle(Policy(maximumRetunes: 2, timeout: TimeSpan.FromMilliseconds(500)));
         lifecycle.Select(Envelope(0));
         var entered = Signal(); var release = Signal(); var exited = Signal();
-        var pending = lifecycle.RetunePendingAsync(async (request, _) =>
+        bool canceledWhenResumed = false;
+        var pending = lifecycle.RetunePendingAsync(async (request, token) =>
         {
             entered.TrySetResult(true);
-            try { await release.Task; return Program("winner", request.Envelope); }
+            try { await release.Task; canceledWhenResumed = token.IsCancellationRequested; return Program("winner", request.Envelope); }
             finally { exited.TrySetResult(true); }
         }, _ => Task.CompletedTask);
         try
@@ -213,6 +214,8 @@ public sealed partial class EvolutionDeploymentLifecycleTests : IDisposable
             Assert.Equal(1, lifecycle.AdmittedRetunes);
         }
         finally { release.TrySetResult(true); await Arrived(exited); }
+        // Abandoned work is canceled by the time it was reported abandoned, so it cannot go on to stage its artifact.
+        Assert.True(canceledWhenResumed, "the abandoned retune resumed with a live token");
         Assert.True(lifecycle.Select(Envelope(0)).IsFallback);
         Assert.Null(Registry().ReadSlot().ActiveId);
     }

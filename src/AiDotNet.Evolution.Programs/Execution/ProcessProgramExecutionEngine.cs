@@ -96,7 +96,8 @@ public sealed class ProcessProgramExecutionEngine : IProgramExecutionEngine, IPr
     };
     private const int ExitCodeQuotaExceeded = unchecked((int)0xC0000044); // STATUS_QUOTA_EXCEEDED
     // How long to wait after exit for a job to report it has no process left, which flushes its limit notifications.
-    private static readonly TimeSpan JobNotificationGrace = TimeSpan.FromMilliseconds(250);
+    // A cap, not an expected wait: the job is terminated before it is read, so its final notification follows teardown.
+    private static readonly TimeSpan JobNotificationGrace = TimeSpan.FromSeconds(10);
     private const string PosixShellPath = "/bin/sh";
 
     private readonly ProgramSandboxOptions _options;

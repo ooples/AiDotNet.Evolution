@@ -516,6 +516,21 @@ public sealed partial class ProfileTests
         Assert.InRange(measurement.Environment.TimerResolutionMilliseconds, 0, 1);
     }
 
+    // A simulated delay must not hold the thread the engine dispatches on: Batch calls the evaluator inline, so a delay
+    // that blocked it ran a four-worker mixed-duration case one evaluation at a time and measured serialized work.
+    [Theory]
+    [InlineData(EvolutionDispatchMode.Batch)]
+    [InlineData(EvolutionDispatchMode.Continuous)]
+    public async Task MixedDurationDelaysOverlapUpToTheWorkerCount(EvolutionDispatchMode dispatch)
+    {
+        var scenario = Case(workers: 4) with { Id = "contract-mixed-overlap", Budget = 24, MixedDuration = true, Dispatch = dispatch };
+        var measurement = await ProfileRunner.MeasureUnpinnedAsync(scenario);
+        Assert.InRange(measurement.PeakConcurrentEvaluations, 2, 4);
+        foreach (var bucket in measurement.DelayBuckets.Where(bucket => bucket.RequestedMilliseconds > 0))
+            Assert.InRange(bucket.MedianMilliseconds, bucket.RequestedMilliseconds,
+                bucket.RequestedMilliseconds + ProfileProtocol.DelayToleranceMilliseconds);
+    }
+
     [Fact]
     public async Task RepeatedIterationsKeepTheSameDeterministicState()
     {
