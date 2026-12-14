@@ -26,6 +26,9 @@ public static class ProfileRunner
         return MeasureCoreAsync(scenario, ProfileWindowsAffinity.CurrentThreadGroup());
     }
 
+    /// <summary>How long before a simulated delay's deadline the timer hands over to a spin on the evaluating thread.</summary>
+    private const double DelayWakeGuardMilliseconds = 2.0;
+
     private static async Task<ProfileMeasurement> MeasureCoreAsync(ProfileCase scenario, ushort processorGroup)
     {
         // Windows rounds Task.Delay to the current timer tick (15.6 ms by default), which would silently turn the
@@ -232,19 +235,33 @@ public static class ProfileRunner
                 if (delay > 0)
                 {
                     long delayStarted = Stopwatch.GetTimestamp();
-                    // Task.Delay measures its due time against the runtime's integer-millisecond tick, so a
-                    // 1 ms delay started mid-tick can complete after a fraction of a millisecond. The declared
-                    // schedule has to be observed and not merely requested, so wait until the clock agrees: whole
-                    // milliseconds on the timer, then the sub-millisecond remainder against the clock. Rounding the
-                    // remainder up to another timer wait overran a 1 ms request to about 2 ms, and to 3 ms on a busy runner.
-                    for (double remaining = delay; remaining >= 1;
-                         remaining = delay - Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds)
-                        await Task.Delay((int)remaining, token).ConfigureAwait(false);
-                    var spinner = new SpinWait();
-                    while (Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds < delay)
+                    // The declared schedule has to be observed and not merely requested, so the wait is held to the
+                    // clock. Task.Delay measures its due time against the runtime's integer-millisecond tick and then
+                    // waits for a thread-pool thread to run its continuation; under load (the whole test solution at
+                    // once) that put the 1 ms median at 4 ms, and a normal-priority spin was preempted to 10 ms. So
+                    // this thread raises its priority for the wait, sleeps on the timer until DelayWakeGuardMilliseconds
+                    // before the deadline, and spins out the rest: a late wake shortens the spin instead of the delay
+                    // overrunning, and a ready thread above normal priority is not left queued behind the load.
+                    Thread waiting = Thread.CurrentThread;
+                    ThreadPriority priority = waiting.Priority;
+                    waiting.Priority = ThreadPriority.Highest;
+                    try
                     {
-                        token.ThrowIfCancellationRequested();
-                        spinner.SpinOnce(sleep1Threshold: -1);
+                        for (double remaining = delay - DelayWakeGuardMilliseconds; remaining >= 1;
+                             remaining = delay - DelayWakeGuardMilliseconds - Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            Thread.Sleep((int)remaining);
+                        }
+                        while (Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds < delay)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            Thread.SpinWait(32);
+                        }
+                    }
+                    finally
+                    {
+                        waiting.Priority = priority;
                     }
                     observed = Stopwatch.GetElapsedTime(delayStarted).TotalMilliseconds;
                 }

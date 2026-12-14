@@ -137,13 +137,17 @@ internal sealed class WindowsJobObject : IDisposable
     /// A notification is posted asynchronously, so a candidate whose children failed an allocation and exited can be
     /// observed as exited before the memory-limit message arrives; reading the port once then reported a clean run (seen
     /// on GitHub's Windows runners). The port delivers in order and the no-active-process message comes last, so reading
-    /// until it arrives sees every limit any process hit. The bound only matters while a detached process is still alive.
+    /// until it arrives sees every limit any process hit. That message waits on process teardown, which under load (a
+    /// candidate releasing a refused 128 MB commit while the whole test solution ran) took longer than a 250 ms bound,
+    /// so the memory violation was reported as a plain exit code 1. Any process still in the job is terminated first -
+    /// closing the job would kill it anyway - so the message is certain to come and the bound is only a safety cap.
     /// </remarks>
     /// <param name="bound">The longest to wait for the job to report that no process is left.</param>
     /// <returns>The violated limit, or <c>null</c> when none was hit or the job cannot report violations.</returns>
     public ProgramExecuteErrorCode? ReadViolationAfterExit(TimeSpan bound)
     {
         if (_disposed || _port == IntPtr.Zero) return _violation;
+        if (!_noActiveProcess) TryTerminate();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {

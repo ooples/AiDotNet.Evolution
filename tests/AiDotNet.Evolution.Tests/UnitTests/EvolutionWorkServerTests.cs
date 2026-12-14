@@ -27,6 +27,11 @@ public sealed class EvolutionWorkServerTests : IDisposable
         _server = new EvolutionWorkServer(_coordinator, _certificate, Token, new EvolutionWorkServerOptions
         {
             BindAddress = "127.0.0.1",
+            // These tests assert what the server does with a token, not how fast TLS completes. On .NET Framework the first
+            // handshake opens the PFX key's persisted CAPI container, which took 0.6 s inside the assembly and past the
+            // 10 s default with the whole solution running, so the timeout fired and the refusal was never recorded.
+            // HandshakeTimeout_closes_a_connection_that_never_starts_tls covers the timeout on a server of its own.
+            HandshakeTimeout = TimeSpan.FromMinutes(2),
             OnEvent = e => { lock (_events) _events.Add(e); }
         });
         _server.Start();
