@@ -10,6 +10,7 @@ namespace AiDotNet.Evolution.CSharp.Tests.Execution;
 /// </summary>
 public sealed class WindowsJobObjectTests
 {
+    // The failure these guard against is running out the whole bound; half of it separates that from slow teardown under load.
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     [Fact]
@@ -21,7 +22,7 @@ public sealed class WindowsJobObjectTests
 
         var clock = Stopwatch.StartNew();
         Assert.Null(job!.ReadViolationAfterExit(Bound));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"the read waited {clock.Elapsed.TotalSeconds:F1} s for a notification that never comes");
+        Assert.True(clock.Elapsed < Bound / 2, $"the read waited {clock.Elapsed.TotalSeconds:F1} s for a notification that never comes");
     }
 
     [Fact]
@@ -30,16 +31,20 @@ public sealed class WindowsJobObjectTests
         if (!OperatingSystem.IsWindows()) return;
         using WindowsJobObject? job = WindowsJobObject.TryCreate(128L * 1024 * 1024, TimeSpan.FromSeconds(10));
         Assert.NotNull(job);
-        using var process = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 2 127.0.0.1 >nul")
+        // The child blocks reading its standard input, so it cannot exit before it has joined the job; a timed child
+        // could exit first on a stalled test thread, and an exited process cannot be assigned.
+        using var process = Process.Start(new ProcessStartInfo("cmd.exe", "/c set /p line=")
         {
             UseShellExecute = false,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            RedirectStandardInput = true
         })!;
         Assert.True(job!.TryAssign(process.Handle));
+        process.StandardInput.Close();
         Assert.True(process.WaitForExit(30_000));
 
         var clock = Stopwatch.StartNew();
         Assert.Null(job.ReadViolationAfterExit(Bound));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"the read took {clock.Elapsed.TotalSeconds:F1} s after the process exited");
+        Assert.True(clock.Elapsed < Bound / 2, $"the read took {clock.Elapsed.TotalSeconds:F1} s after the process exited");
     }
 }

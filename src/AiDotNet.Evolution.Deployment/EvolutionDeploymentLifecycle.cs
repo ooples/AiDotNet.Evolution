@@ -137,7 +137,14 @@ public sealed class EvolutionDeploymentLifecycle
             try
             {
                 if (await Task.WhenAny(work, Task.Delay(System.Threading.Timeout.Infinite, wait.Token)).ConfigureAwait(false) != work)
-                { cancellationToken.ThrowIfCancellationRequested(); return new(EvolutionDeploymentOutcome.Abandoned, false); }
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // Cancel the abandoned work now rather than leaving it to the deadline's own timer: the two timers'
+                    // callbacks can run in either order under load, and work resumed before the deadline fired went on
+                    // to stage its artifact after the caller had been told it was abandoned.
+                    deadline.Cancel();
+                    return new(EvolutionDeploymentOutcome.Abandoned, false);
+                }
                 Prepared result = await work.ConfigureAwait(false);
                 deadline.Token.ThrowIfCancellationRequested();
                 if (result.Outcome is { } refused) return new(refused, false, result.Candidate?.Id, result.EvidenceId);

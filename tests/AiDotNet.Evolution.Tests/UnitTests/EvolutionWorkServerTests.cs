@@ -224,7 +224,7 @@ public sealed class EvolutionWorkServerTests : IDisposable
         var idle = TimeSpan.FromMilliseconds(300);
         // The idle timer runs on a fake clock. On the real one a 300 ms timeout could fire between connecting and the
         // first request on a loaded runner, so the request that proves the connection works was refused instead.
-        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var clock = new TimerCountingClock(idle);
         using EvolutionWorkServer server = Serve(new EvolutionWorkServerOptions
         {
             IdleTimeout = idle,
@@ -235,30 +235,41 @@ public sealed class EvolutionWorkServerTests : IDisposable
         JsonObject first = Assert.IsType<JsonObject>(JsonNode.Parse(await worker.SendAsync(Request("status").ToJsonString())));
         Assert.True(first["ok"]?.GetValue<bool>());
 
-        // Stay quiet and move only the fake clock, in quarter-timeout steps, up to twenty idle timeouts: the server re-arms
-        // its idle timer after answering, possibly after a step, so a step can land before the timer exists but never
-        // resets it. Then wait, in real time, without moving the clock. Every server timer runs on this clock, so a close
-        // seen at any point was caused within those twenty timeouts; a sweep that never fires fails at 30 s.
-        TimeSpan advanced = TimeSpan.Zero;
-        TimeSpan step = TimeSpan.FromTicks(idle.Ticks / 4), cap = TimeSpan.FromTicks(idle.Ticks * 20);
-        bool closed = false;
-        while (!closed && advanced < cap)
-        {
-            clock.Advance(step);
-            advanced += step;
-            await Task.Delay(25);
-            lock (events) closed = events.Any(e => e.Kind == EvolutionWorkServerEventKind.Closed);
-        }
+        // On this one connection the server arms timers of the idle duration in a fixed order: the first read's, the
+        // reply's write, then the next read's, which it arms after sending the reply, at a moment the reply does not tell
+        // us. Wait, in real time, until that third timer exists, so the advance below cannot land before it. Then stay
+        // quiet and move the clock by exactly one idle timeout. Every server timer runs on this clock, so the close can
+        // only come from the idle timer; one that never fires fails at 30 s.
+        const int NextReadTimer = 3;
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (clock.TimersArmed < NextReadTimer && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.Equal(NextReadTimer, clock.TimersArmed);
+        lock (events) Assert.DoesNotContain(events, e => e.Kind == EvolutionWorkServerEventKind.Closed);
+
+        clock.Advance(idle);
+        bool closed = false;
         while (!closed && DateTime.UtcNow < deadline)
         {
             await Task.Delay(25);
             lock (events) closed = events.Any(e => e.Kind == EvolutionWorkServerEventKind.Closed);
         }
 
-        Assert.True(closed, "the server never closed the quiet connection within twenty idle timeouts of clock time");
-        Assert.True(advanced >= idle, "the quiet connection closed after " + advanced + " of clock time, before the " + idle + " idle timeout");
+        Assert.True(closed, "the server did not close the quiet connection one idle timeout after its last read began");
         await Assert.ThrowsAnyAsync<Exception>(() => worker.SendAsync(Request("status").ToJsonString()));
+    }
+
+    // A fake clock that counts the timers armed for one duration, so a test can wait for the server to arm one.
+    private sealed class TimerCountingClock(TimeSpan watched) : Microsoft.Extensions.Time.Testing.FakeTimeProvider
+    {
+        private int _armed;
+        public int TimersArmed => Volatile.Read(ref _armed);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ITimer timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == watched) Interlocked.Increment(ref _armed);
+            return timer;
+        }
     }
 
     private Task<EvolutionWorkRemoteClient> Connect() =>
