@@ -17,13 +17,15 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="README.md"/>
     <ProjectReference Include="../AiDotNet.Evolution.Programs/AiDotNet.Evolution.Programs.csproj"/>
-    <PackageReference Include="AiDotNet" Version="0.235.0" Aliases="AiDotNetConsumer"/>
+    <PackageReference Include="AiDotNet" Version="0.236.1" Aliases="AiDotNetConsumer"/>
     <!-- #126: intelmkl.redist.win-x64 (via AiDotNet, Windows only) asks for these at exact lower bounds that were
          never published; pinning the versions NuGet resolves anyway removes NU1603 without suppressing it. -->
     <PackageReference Include="intelopenmp.redist.win" Version="2026.0.0.944" Condition="$([MSBuild]::IsOSPlatform('Windows'))"/>
     <PackageReference Include="inteltbb.redist.win" Version="2023.0.0.716" Condition="$([MSBuild]::IsOSPlatform('Windows'))"/>
     <!-- AiDotNet brings Microsoft.Extensions.AI.Abstractions, which asks for System.Text.Json 10.0.13 on net8.0;
-         GHSA-jhxf-6qff-p2jg affects 10.0.0-10.0.15, so the patched release is referenced directly. -->
+         GHSA-jhxf-6qff-p2jg affects 10.0.0-10.0.15, so the patched release is referenced directly.
+         It stays on 10.0.x here and in AiDotNet.Evolution: System.Text.Json 11.x ships no net8.0 asset (net10.0, net462
+         and netstandard2.0 only), and PackagePinAgreementTests requires one version per package across the repo. -->
     <PackageReference Include="System.Text.Json" Version="10.0.16" Condition="'$(TargetFramework)' == 'net8.0'"/>
     <InternalsVisibleTo Include="AiDotNetTests"/>
     <None Include="../AiDotNet.Evolution.Programs/AIDOTNET-LICENSE.txt" Pack="true" PackagePath="AIDOTNET-LICENSE.txt"/>
