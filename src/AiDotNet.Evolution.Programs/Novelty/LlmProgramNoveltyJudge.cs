@@ -161,14 +161,30 @@ public sealed class LlmProgramNoveltyJudge : IProgramNoveltyJudge
     {
         ArgumentNullException.ThrowIfNull(answer);
         if (answer.Length > MaxResponseChars) return ProgramNoveltyVerdict.Unavailable;
-        var match = System.Text.RegularExpressions.Regex.Match(answer,
-            @"\A\s*(NOT[_ -]?NOVEL|NOVEL)(?=$|[\s:,.!;\-])",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-            TimeSpan.FromMilliseconds(100));
-        if (!match.Success) return ProgramNoveltyVerdict.Unavailable;
-        return match.Groups[1].Value.StartsWith("NOT", StringComparison.OrdinalIgnoreCase)
-            ? ProgramNoveltyVerdict.NotNovel : ProgramNoveltyVerdict.Novel;
+        // A single forward scan, not a regex: a regex built per call under a 100 ms wall-clock timeout threw
+        // RegexMatchTimeoutException on a loaded CI runner for a nine-character answer.
+        var position = 0;
+        while (position < answer.Length && char.IsWhiteSpace(answer[position])) position++;
+        var negated = false;
+        if (StartsWithAt(answer, position, "NOT"))
+        {
+            var afterNot = position + 3;
+            if (afterNot < answer.Length && answer[afterNot] is '_' or ' ' or '-') afterNot++;
+            if (StartsWithAt(answer, afterNot, "NOVEL"))
+            {
+                negated = true;
+                position = afterNot;
+            }
+        }
+        if (!StartsWithAt(answer, position, "NOVEL")) return ProgramNoveltyVerdict.Unavailable;
+        var end = position + 5;
+        if (end < answer.Length && !char.IsWhiteSpace(answer[end]) && answer[end] is not (':' or ',' or '.' or '!' or ';' or '-'))
+            return ProgramNoveltyVerdict.Unavailable;
+        return negated ? ProgramNoveltyVerdict.NotNovel : ProgramNoveltyVerdict.Novel;
     }
+
+    private static bool StartsWithAt(string text, int index, string word) =>
+        index + word.Length <= text.Length && string.Compare(text, index, word, 0, word.Length, StringComparison.OrdinalIgnoreCase) == 0;
 
     private void EnsureIdentity()
     {
